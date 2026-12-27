@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>VR HANDCRAFT</title>
+<style>
+*{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#101820;color:white;font-family:system-ui,-apple-system,sans-serif;touch-action:none}
+#stage{position:fixed;inset:0;display:grid;grid-template-columns:1fr 1fr;background:#101820}
+.eye{position:relative;overflow:hidden;border-right:1px solid #ffffff22}
+.eye:last-child{border:0}
+.eye video{position:absolute;width:100%;height:100%;object-fit:cover;transform:scaleX(-1)}
+.eye canvas{position:absolute;inset:0;width:100%;height:100%}
+#hud{position:fixed;z-index:5;left:50%;top:env(safe-area-inset-top,10px);transform:translateX(-50%);width:min(92vw,520px);text-align:center;pointer-events:none;text-shadow:0 2px 6px #000}
+#title{font-weight:900;letter-spacing:2px;font-size:18px}
+#status{font-size:12px;margin-top:4px;background:#0009;border-radius:20px;padding:6px 12px;display:inline-block}
+#controls{position:fixed;z-index:6;bottom:calc(env(safe-area-inset-bottom,0px) + 14px);left:50%;transform:translateX(-50%);display:flex;gap:8px;align-items:center}
+button{border:1px solid #ffffff55;background:#132b3eee;color:white;border-radius:13px;padding:12px 15px;font-size:14px;font-weight:700}
+button:active{background:#24618a}
+#start{position:fixed;z-index:10;inset:0;background:linear-gradient(#07131bea,#102d40f2);display:flex;align-items:center;justify-content:center;padding:24px}
+.panel{width:min(440px,100%);background:#142b3a;border:1px solid #ffffff30;border-radius:22px;padding:22px;box-shadow:0 20px 60px #0009}
+.panel h1{margin:0 0 8px;font-size:25px}.panel p,.panel li{font-size:14px;line-height:1.5;color:#d9e8ef}
+.panel button{width:100%;margin-top:12px;background:#1676a9}
+#crosshair{position:fixed;z-index:4;left:50%;top:50%;width:14px;height:14px;border:2px solid #fff;border-radius:50%;transform:translate(-50%,-50%);pointer-events:none;box-shadow:0 0 8px #000}
+#hint{position:fixed;z-index:5;bottom:85px;left:50%;transform:translateX(-50%);font-size:11px;background:#0009;padding:7px 12px;border-radius:20px;white-space:nowrap}
+#loading{font-size:12px;color:#a9d9ef}
+</style>
+</head>
+<body>
+<div id="stage">
+ <div class="eye"><video id="videoL" playsinline muted></video><canvas id="viewL"></canvas></div>
+ <div class="eye"><video id="videoR" playsinline muted></video><canvas id="viewR"></canvas></div>
+</div>
+<div id="hud"><div id="title">VR HANDCRAFT</div><div id="status">Kamera başlatılmadı</div></div>
+<div id="crosshair"></div>
+<div id="hint">🤏 Başparmak + işaret parmağı: blok koy</div>
+<div id="controls"><button id="blocks">🧱 Blok: Çim</button><button id="reset">Dünyayı temizle</button></div>
+<div id="start">
+ <div class="panel">
+  <h1>🧱 VR HANDCRAFT</h1>
+  <p>iPhone 13 Pro için telefon VR gözlüğü prototipi.</p>
+  <ol>
+   <li>VR gözlüğünde arka kameranın önünü açık bırak.</li>
+   <li>İyi ışıkta, ellerini kameranın görebileceği şekilde tut.</li>
+   <li>Başlat'a bas ve kamera iznini ver.</li>
+   <li>Parmaklarını birleştirerek blok koy; yumruk yaparak blok kır.</li>
+  </ol>
+  <p><b>Not:</b> Bu ilk prototipte VR görüntüsü iki göze bölünür. Telefonun arka kamerası kapalı kalırsa el takibi çalışmaz.</p>
+  <button id="go">Kamerayı başlat</button>
+  <p id="loading">İlk açılışta el takip modeli internetten yüklenir.</p>
+ </div>
+</div>
+<script type="module">
+import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js';
+import { FilesetResolver, HandLandmarker } from 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
+
+const statusEl=document.getElementById('status');
+const startEl=document.getElementById('start');
+const videos=[document.getElementById('videoL'),document.getElementById('videoR')];
+const canvases=[document.getElementById('viewL'),document.getElementById('viewR')];
+let stream,landmarker,renderer,scene,cameras=[],blocks=[],lastPinch=false,lastFist=false,lastAction=0,blockType=0;
+const mats=[
+ new THREE.MeshStandardMaterial({color:0x55a94b,roughness:1}),
+ new THREE.MeshStandardMaterial({color:0x8b633c,roughness:1}),
+ new THREE.MeshStandardMaterial({color:0x9da8b4,roughness:1}),
+ new THREE.MeshStandardMaterial({color:0xe3c34d,roughness:1})
+];
+const geometry=new THREE.BoxGeometry(.42,.42,.42);
+function setup3D(){
+ scene=new THREE.Scene();scene.background=null;
+ scene.add(new THREE.HemisphereLight(0xffffff,0x647080,2));
+ const sun=new THREE.DirectionalLight(0xffffff,2);sun.position.set(3,6,4);scene.add(sun);
+ const floor=new THREE.GridHelper(20,40,0x54717e,0x78909c);floor.position.y=-1.25;scene.add(floor);
+ for(let i=0;i<2;i++){
+  const cam=new THREE.PerspectiveCamera(70,canvases[i].clientWidth/canvases[i].clientHeight,.05,100);
+  cam.position.set(i===0?-.032:.032,0,3.8);cam.lookAt(i===0?-.032:.032,0,0);cameras.push(cam);
+ }
+ renderer=new THREE.WebGLRenderer({canvas:canvases[0],antialias:true,alpha:true});
+ renderer.setPixelRatio(Math.min(devicePixelRatio,1.5));renderer.setClearColor(0x000000,0);
+ // One WebGL canvas is stretched across both eye panes; the two eye views are rendered side by side.
+ const stage=document.getElementById('stage');
+ const glCanvas=renderer.domElement;glCanvas.style.position='fixed';glCanvas.style.inset='0';glCanvas.style.width='100vw';glCanvas.style.height='100vh';glCanvas.style.zIndex='2';glCanvas.style.pointerEvents='none';stage.appendChild(glCanvas);
+ canvases.forEach(c=>c.style.display='none');
+ resize();window.addEventListener('resize',resize);
+ animate();
+}
+function resize(){
+ if(!renderer)return;
+ renderer.setSize(innerWidth,innerHeight,false);
+ cameras.forEach((c,i)=>{c.aspect=(innerWidth/2)/innerHeight;c.updateProjectionMatrix();c.position.x=i===0?-.032:.032;});
+}
+function animate(){
+ requestAnimationFrame(animate);if(!renderer||!scene)return;
+ renderer.setScissorTest(true);
+ const w=innerWidth/2,h=innerHeight;
+ for(let i=0;i<2;i++){renderer.setViewport(i*w,0,w,h);renderer.setScissor(i*w,0,w,h);renderer.render(scene,cameras[i]);}
+ renderer.setScissorTest(false);
+}
+function putBlock(){
+ const dir=new THREE.Vector3(0,0,-1).applyQuaternion(cameras[0].quaternion);
+ const pos=cameras[0].position.clone().add(dir.multiplyScalar(2.2));
+ // Snap to a simple grid so blocks line up.
+ pos.x=Math.round(pos.x/.44)*.44;pos.y=Math.round(pos.y/.44)*.44;pos.z=Math.round(pos.z/.44)*.44;
+ const mesh=new THREE.Mesh(geometry,mats[blockType]);mesh.position.copy(pos);scene.add(mesh);blocks.push(mesh);
+}
+function breakBlock(){
+ if(!blocks.length)return;
+ const target=cameras[0].position.clone().add(new THREE.Vector3(0,0,-1).applyQuaternion(cameras[0].quaternion).multiplyScalar(2.2));
+ let best=0,dist=Infinity;
+ blocks.forEach((b,i)=>{const d=b.position.distanceTo(target);if(d<dist){dist=d;best=i;}});
+ if(dist<1.2){scene.remove(blocks[best]);blocks.splice(best,1);}
+}
+function distance(a,b){return Math.hypot(a.x-b.x,a.y-b.y,a.z-b.z)}
+function handUpdate(result){
+ const hand=result.landmarks?.[0];if(!hand)return;
+ const thumb=hand[4],index=hand[8],wrist=hand[0];
+ const pinch=distance(thumb,index)<.055;
+ const tips=[8,12,16,20].map(i=>hand[i]);
+ const folded=tips.every(p=>distance(p,wrist)<.23);
+ const now=Date.now();
+ if(pinch&&!lastPinch&&now-lastAction>500){putBlock();lastAction=now;statusEl.textContent='Blok yerleştirildi!';}
+ if(folded&&!lastFist&&now-lastAction>600){breakBlock();lastAction=now;statusEl.textContent='Blok kırma hareketi';}
+ lastPinch=pinch;lastFist=folded;
+}
+async function start(){
+ try{
+  statusEl.textContent='Kamera izni bekleniyor…';
+  stream=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:'environment'},width:{ideal:1280},height:{ideal:720}}});
+  videos.forEach(v=>{v.srcObject=stream;v.play();});
+  statusEl.textContent='El takip modeli yükleniyor…';
+  const vision=await FilesetResolver.forVisionTasks('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm');
+  landmarker=await HandLandmarker.createFromOptions(vision,{baseOptions:{modelAssetPath:'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task',delegate:'GPU'},runningMode:'VIDEO',numHands:1});
+  setup3D();startEl.style.display='none';statusEl.textContent='Elini kameraya göster';
+  const tracker=()=>{
+   if(landmarker&&videos[0].readyState>=2){const result=landmarker.detectForVideo(videos[0],performance.now());handUpdate(result);}
+   requestAnimationFrame(tracker);
+  };tracker();
+ }catch(e){statusEl.textContent='Hata: '+(e.message||e);document.getElementById('loading').textContent='Kamera izni verildiğinden ve internet bağlantısından emin ol. Sayfayı HTTPS üzerinden açmalısın.';}
+}
+document.getElementById('go').addEventListener('click',start);
+document.getElementById('blocks').addEventListener('click',()=>{blockType=(blockType+1)%mats.length;document.getElementById('blocks').textContent=['🧱 Blok: Çim','🧱 Blok: Toprak','🧱 Blok: Taş','🧱 Blok: Altın'][blockType];});
+document.getElementById('reset').addEventListener('click',()=>{blocks.forEach(b=>scene?.remove(b));blocks=[];statusEl.textContent='Dünya temizlendi';});
+</script>
+</body>
+</html>
